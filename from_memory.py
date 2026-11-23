@@ -100,15 +100,31 @@ def verify_source(mem: Path) -> dict[str, str]:
     return out
 
 
-def read_records(mem: Path) -> list[dict]:
+def read_records(mem: Path, bad: list[int] | None = None) -> list[dict]:
+    """读 stream.jsonl。记录号 = 非空行的顺序号，坏行跳过但保留空位。
+
+    坏行不重新编号：否则同一份文件里一条坏行会让后面所有 #N 指错记录。
+    跳过哪些行写进 bad（如果传了列表），由调用方报出来。
+    """
     recs = []
+    n = 0
     with (mem / "stream.jsonl").open("r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
-            r = json.loads(line)
-            r["n"] = len(recs) + 1  # 记录号：文件里的顺序就是 #NNNN
+            n += 1
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                if bad is not None:
+                    bad.append(n)
+                continue
+            if not isinstance(r, dict):
+                if bad is not None:
+                    bad.append(n)
+                continue
+            r["n"] = n  # 记录号：文件里的顺序就是 #NNNN
             recs.append(r)
     return recs
 
@@ -272,6 +288,14 @@ def build(
             "first": r["n"],
             "count": 1,
         }
+
+    # 每个节点记下它代表哪些原始记录号。内容去重、同轮合并、文件多版本合并之后，
+    # 单条记录未必有同号节点；#N 仍要能落到它合并进的那个节点上。
+    recs_of: dict[str, list[int]] = defaultdict(list)
+    for n, nid in rec2node.items():
+        recs_of[nid].append(n)
+    for nid, nums in recs_of.items():
+        nodes[nid]["records"] = sorted(nums)
 
     # 3) 边。每条边都带证据：哪条记录（#N）+ 那句原话，方便回 L0 核对。
     edges: list[dict] = []
@@ -519,8 +543,11 @@ def build(
     }
     base = health(nodes, edges)
     no_rev = health(nodes, [e for e in edges if not e.get("review")])
+    direct = sum(1 for n, nid in rec2node.items() if nid == f"r{n}")
     stats = {
         "records": len(recs),
+        "records_mapped": len(rec2node),
+        "records_merged": len(rec2node) - direct,
         "nodes": len(nodes),
         "edges": Counter(e["kind"] for e in edges),
         "id_references": id_edges,
@@ -603,7 +630,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     before = verify_source(mem)
-    recs = read_records(mem)
+    bad_lines: list[int] = []
+    recs = read_records(mem, bad_lines)
     qpath = Path(a.queries)
     qhash = sha256_file(qpath) if qpath.is_file() else None
     queries = read_queries(qpath)
@@ -629,6 +657,14 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"源：{mem}")
     print(f"记录 {stats['records']} → 节点 {stats['nodes']}（合并掉 {stats['collapsed']} 份重复/多版本）")
+    if bad_lines:
+        show = "、".join(f"#{n}" for n in bad_lines[:8])
+        print(f"  坏行 {len(bad_lines)} 条，记录号保留空位：{show}{'…' if len(bad_lines) > 8 else ''}")
+    if stats["records_merged"]:
+        print(
+            f"  {stats['records_merged']} 条记录没有同号节点（内容重复或归到文件）；"
+            "#记录号 仍会落到对应节点"
+        )
     print("边：" + "、".join(f"{k} {v}" for k, v in stats["edges"].items()))
     if stats["refs_in_code"]:
         print(f"  代码块里另有 {stats['refs_in_code']} 处 #号引用，未当作引用")

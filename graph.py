@@ -56,6 +56,7 @@ class Graph:
     texts: dict[str, str] = field(default_factory=dict)  # 检索用全文，显示仍用 title
     turns: dict[str, set[str]] = field(default_factory=dict)  # 节点属于哪几轮
     meta: dict = field(default_factory=dict)  # 图 JSON 顶层的其他字段（如 methods_skipped）
+    record_nodes: dict[int, str] = field(default_factory=dict)  # 原始记录号 → 它落到的节点
 
     def title(self, node: str) -> str:
         return self.titles.get(node, node)
@@ -65,11 +66,25 @@ class Graph:
 
     def resolve(self, name: str) -> tuple[str | None, list[str]]:
         """精确 id → #记录号 → 精确标题 → 唯一子串 → 二字组近似。命中多个就原样返回，不猜。"""
+        key = name.strip()
         if name in self.titles:
             return name, []
-        n = re.fullmatch(r"#(\d+)", name.strip())
-        if n and f"r{n.group(1)}" in self.titles:
-            return f"r{n.group(1)}", []
+        if looks_like_line_ref(key):  # 记忆侧 source:line 是物理行号，不是图节点
+            return None, []
+        m = re.fullmatch(r"#(\d+)", key)
+        if m:
+            n = int(m.group(1))
+            if f"r{n}" in self.titles:
+                return f"r{n}", []
+            if n in self.record_nodes:  # 内容去重/文件合并后没有同号节点
+                return self.record_nodes[n], []
+            return None, []
+        m = re.fullmatch(r"r(\d+)", key)
+        if m and key not in self.titles:
+            n = int(m.group(1))
+            if n in self.record_nodes:
+                return self.record_nodes[n], []
+            return None, []
         if name in set(self.titles.values()):
             return next(k for k, v in self.titles.items() if v == name), []
         hits = [k for k, v in self.texts.items() if name in v]
@@ -115,6 +130,14 @@ def graph_file(name: str | Path) -> Path:
     return p if p.is_file() else Path(__file__).parent / "data" / name
 
 
+_LINE_REF = re.compile(r"\S+:\d+")
+
+
+def looks_like_line_ref(name: str) -> bool:
+    """记忆侧的 source:line（物理行号）不是图节点 ID，别拿去做模糊匹配。"""
+    return bool(_LINE_REF.fullmatch(name.strip()))
+
+
 def load(path: str | Path) -> Graph:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     titles = {n["id"]: n["title"] for n in raw["nodes"]}
@@ -144,4 +167,8 @@ def load(path: str | Path) -> Graph:
     g.meta = {k: v for k, v in raw.items() if k not in ("nodes", "links")}
     if not isinstance(g.meta.get("methods_skipped"), dict):  # 手改过的图不该让 CLI 崩
         g.meta["methods_skipped"] = {}
+    # 一条原始记录可能并进了别的节点（同内容、同轮、同一文件的另一版）
+    g.record_nodes = {
+        int(rec): n["id"] for n in raw["nodes"] for rec in (n.get("records") or ())
+    }
     return g

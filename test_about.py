@@ -277,9 +277,32 @@ def check_concept_expand_evidence() -> int:
     return bad
 
 
+def check_line_ref() -> int:
+    """记忆侧 source:line 是物理行号，不是图节点，不能被模糊匹配悄悄接住。"""
+    import contextlib
+    import io
+
+    from cli import _complain
+
+    bad = 0
+    g = make()
+    nid, hits = g.resolve("opencode:2789")
+    if nid is not None:
+        bad += 1
+        print(f"  ✗ 物理行号被解析成了节点：{nid}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _complain(g, "opencode:2789", hits)
+    if "物理行号" not in buf.getvalue():
+        bad += 1
+        print(f"  ✗ 没给出明确提示：{buf.getvalue()!r}")
+    print(f"物理行号不是节点：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def main() -> int:
     bad = check() + check_render() + check_concept_expand() + check_concept_members()
-    bad += check_list_methods_switch() + check_concept_expand_evidence()
+    bad += check_list_methods_switch() + check_concept_expand_evidence() + check_line_ref()
     print("全部通过" if not bad else f"**{bad} 处失败**")
     return 1 if bad else 0
 

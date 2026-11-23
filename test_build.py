@@ -617,6 +617,69 @@ def test_reverse_link_display() -> int:
     return bad
 
 
+def test_record_map_and_merged_nodes() -> int:
+    """内容去重/文件合并后，单条记录未必有同号节点；#N 仍要落到它并进的节点。"""
+    from graph import load
+
+    bad = 0
+    recs = [
+        {"n": 1, "kind": "message", "sid": "s1", "turnID": "t1", "text": "同一段话"},
+        {"n": 2, "kind": "message", "sid": "s2", "turnID": "t2", "text": "同一段话"},
+        {"n": 3, "kind": "artifact", "path": "/proj/x.py", "text": "x.py"},
+        {"n": 4, "kind": "message", "sid": "s4", "turnID": "t4", "text": "提到 #2 那条"},
+    ]
+    graph, stats = build(recs, use_window=False)
+    by_id = {n["id"]: n for n in graph["nodes"]}
+    if by_id.get("r1", {}).get("records") != [1, 2]:
+        bad += 1
+        print(f"  ✗ 合并节点的 records 不对：{by_id.get('r1')}")
+    if stats["records_merged"] != 2:  # #2 并入 r1，#3 归到文件
+        bad += 1
+        print(f"  ✗ records_merged 应为 2，实际 {stats['records_merged']}")
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "g.json"
+        p.write_text(json.dumps(graph), encoding="utf-8")
+        g = load(p)
+    if g.resolve("#2")[0] != "r1" or g.resolve("r2")[0] != "r1":
+        bad += 1
+        print(f"  ✗ 合并记录号没落到 r1：{g.resolve('#2')} {g.resolve('r2')}")
+    art = next(n["id"] for n in graph["nodes"] if n["id"].startswith("f"))
+    if g.resolve("#3")[0] != art:
+        bad += 1
+        print(f"  ✗ 文件记录号没落到文件节点：{g.resolve('#3')} vs {art}")
+    if g.resolve("#4")[0] != "r4":
+        bad += 1
+        print(f"  ✗ 同号记录解析不对：{g.resolve('#4')}")
+    print(f"记录号落到合并节点：{'通过' if not bad else '失败'}")
+    return bad
+
+
+def test_bad_stream_lines() -> int:
+    """坏行跳过但不重新编号：后面的 #N 不能因为一条坏行整体前移。"""
+    from from_memory import read_records
+
+    bad = 0
+    with tempfile.TemporaryDirectory() as td:
+        mem = Path(td)
+        lines = [
+            json.dumps({"id": "a", "kind": "message", "text": "第一条"}),
+            "{坏行",
+            json.dumps({"id": "c", "kind": "message", "text": "第三条"}),
+        ]
+        (mem / "stream.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        broken: list[int] = []
+        recs = read_records(mem, broken)
+    if [r["n"] for r in recs] != [1, 3] or broken != [2]:
+        bad += 1
+        print(f"  ✗ 坏行占位不对：{[r['n'] for r in recs]} / {broken}")
+    graph, stats = build(recs, use_window=False)
+    if stats["records"] != 2 or not any(n["id"] == "r3" for n in graph["nodes"]):
+        bad += 1
+        print("  ✗ 坏行后的记录号被重排了")
+    print(f"坏行保留记录号：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def test_log_roundtrip() -> int:
     """CLI 写的日志必须能被导出器原样读回来。"""
     from querylog import log_query, read_queries
@@ -682,6 +745,8 @@ def main() -> int:
         test_verify_refs,
         test_selected_edge_follows_switches,
         test_reverse_link_display,
+        test_record_map_and_merged_nodes,
+        test_bad_stream_lines,
         test_log_roundtrip,
     ):
         bad += fn()

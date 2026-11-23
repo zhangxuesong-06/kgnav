@@ -17,6 +17,8 @@ data/methods.json
 # 评测基线：本机真实图用例与快照（含真实节点 id），只留本地
 eval.local.json
 /eval/
+# 真实图回忆评审（含私人判断），只留本地
+/回忆评审.md
 
 # 本地 harness 工作报告
 /kgnav-handoff.md

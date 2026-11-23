@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from graph import CN, EDGE_KINDS, Edge, Graph, graph_file, load
+from graph import CN, EDGE_KINDS, Edge, Graph, graph_file, load, looks_like_line_ref
 from nav import (
     Bidirectional,
     GROUPS,
@@ -377,7 +377,9 @@ def main() -> int:
 
 
 def _complain(g: Graph, name: str, hits: list[str]) -> None:
-    if hits:
+    if looks_like_line_ref(name):
+        print(f"「{name}」是记忆侧的物理行号，不是图节点。导图时用 #记录号 或节点 ID。")
+    elif hits:
         print(f"《{name}》命中了 {len(hits)} 个节点，说清楚点：")
         for nid in hits[:10]:
             print(f"  {nid}  {g.title(nid)}")
