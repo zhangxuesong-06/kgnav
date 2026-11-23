@@ -181,7 +181,7 @@ def check_evidence_traceability() -> int:
     about_a = next(r for r in synth["about"] if r["label"] == "a")
     co = {x["node"]: x for x in about_a["variants"]["默认"]["共现"]}
     refs = [list(r) for r in (co["i"].get("query_refs") or [])]
-    if co["c"].get("query_refs") or refs != [["queries.jsonl", 3]]:
+    if co["c"].get("query_refs") or refs != [["eval_queries.jsonl", 2]]:
         bad += 1
         print("  ✗ 共现证据应区分旧边缺失和可回查的日志行")
     print(f"证据回溯：{'通过' if not bad else '失败'}")

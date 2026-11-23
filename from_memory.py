@@ -604,7 +604,9 @@ def main(argv: list[str] | None = None) -> int:
 
     before = verify_source(mem)
     recs = read_records(mem)
-    queries = read_queries(Path(a.queries))
+    qpath = Path(a.queries)
+    qhash = sha256_file(qpath) if qpath.is_file() else None
+    queries = read_queries(qpath)
     try:
         tag_map = read_tags(Path(a.tags))
         methods = read_methods(Path(a.methods))
@@ -619,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
         tag_map=tag_map,
         methods=methods,
     )
+    if qhash:  # 导出时的日志指纹：同名文件/替换后能看出不是同一份
+        graph["query_log"] = {"name": qpath.name, "sha256": qhash}
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
     after = verify_source(mem)
@@ -629,6 +633,9 @@ def main(argv: list[str] | None = None) -> int:
     if stats["refs_in_code"]:
         print(f"  代码块里另有 {stats['refs_in_code']} 处 #号引用，未当作引用")
     print(f"外挂信号：同会话链 {stats['session_edges']} 条，共现 {stats['cooccur_edges']} 条（来自 {len(queries)} 次查询）")
+    if graph.get("query_log"):
+        q = graph["query_log"]
+        print(f"  查询日志：{q['name']}（导出时 sha256 {q['sha256'][:12]}…）")
     print(
         f"手工标签：命中 {stats['tags_applied']} 个键"
         f"、认不出 {stats['tags_unknown']} 个"

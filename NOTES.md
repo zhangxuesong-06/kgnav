@@ -714,6 +714,25 @@ GPT 在 2026-11-22 的规划里指出：普通邻居行有标题和边证据，�
 - 记忆侧 `node agent-memory/test-kgnav.mjs --kgnav <本仓库>` PASS。
 - 两次 `eval.py --save` 的快照逐字一致。
 
+## Day 21：共现与路径引用对账（GPT 规划第 2 条）
+
+规划问的是：文件名 + 物理行号在什么条件下够用？结论是**只追加时够用**；替换、同名另一份、缺日志都不够，必须按行回读核对。
+
+### 做了什么
+
+- `querylog.verify_refs()`：按 (文件名, 物理行号) 回读日志，核对 `src`/`dst` 和 `default`；带 mtime/size 缓存。状态只有五种：`ok`、`日志不在`、`行号对不上`、`不是这条查询`、`不是默认查询`。
+- `from_memory.py`：导出时在图顶层写 `query_log: {name, sha256}` 并打印指纹；指纹说明"导出时是哪份日志"，逐条 refs 说明"哪一行"，两件事分开存。
+- `cli.py`：`--about` / `--why` 自动核对共现证据——失效行标 `（不是这条查询）`，缺日志标 `（日志不在）`，旧图标 `缺少原始查询行引用（旧图）`；新增 `--queries-log` 指定日志位置（默认按图里的文件名去 `data/` 找）。
+- `data/eval_queries.jsonl`：公开日志样本；合成图的共现已指向它，公开演示也能真回查。
+- 测试：`test_verify_refs`（追加/坏行/同名/替换/缺日志/消融查询）、扩展共现证据测试（替换与缺日志的显示）、`test_selected_edge_follows_switches`、`test_reverse_link_display`。
+
+### 验证
+
+- `test_build` 21 组、`test_about` 6 组、`test_eval` 9 组全过；`test_nav` 假图部分全过。
+- 手工：`--about i --queries-log <正常 / 替换 / 删除>` 三种输出分别为无标记、`（不是这条查询）`、`（日志不在）`。
+- 关掉链接边后路径改走同来源，`--why` 跟着换成同来源的证据；反向走显式链接时标 `(逆)` 和 `←反向`。
+- 记忆侧 `node agent-memory/test-kgnav.mjs --kgnav <本仓库>` PASS。
+
 ## 还剩什么
 
 1. **620 条记录仍无归属**（`#1–#598` 占绝大多数）。修在采集侧，不在 kgnav。

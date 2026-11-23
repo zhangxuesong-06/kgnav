@@ -12,6 +12,50 @@ from pathlib import Path
 
 QueryRef = tuple[str, int]
 
+# 日志行缓存：同一进程里 --about 可能核对好几条边，别每条都重读。
+# 键带 mtime/size，日志追加或替换后自动失效。
+_ROW_CACHE: dict[tuple[str, int, int], dict[QueryRef, dict]] = {}
+
+
+def _rows_by_ref(path: Path) -> dict[QueryRef, dict] | None:
+    """物理行号 → 查询行。文件不在返回 None；坏行、空行不占条目但占行号。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+    if key not in _ROW_CACHE:
+        _ROW_CACHE[key] = {row["_query_ref"]: row for row in read_queries(path)}
+    return _ROW_CACHE[key]
+
+
+def verify_refs(
+    path: Path, refs: list[QueryRef], src: str, dst: str
+) -> list[tuple[QueryRef, str]]:
+    """逐条核对 (文件名, 物理行号) 是否仍指向这条查询。
+
+    文件名 + 行号只在"日志只追加、不被替换"时足够；这里按行内容再核一次，
+    追加不影响旧行号，替换/截断/同名另一份日志会当场露出来。
+    """
+    rows = _rows_by_ref(path)
+    out: list[tuple[QueryRef, str]] = []
+    for ref in refs:
+        ref = (str(ref[0]), int(ref[1]))
+        if rows is None:
+            out.append((ref, "日志不在"))
+            continue
+        row = rows.get(ref)
+        if row is None:
+            out.append((ref, "行号对不上"))
+            continue
+        if {row.get("src"), row.get("dst")} != {src, dst}:
+            out.append((ref, "不是这条查询"))
+        elif row.get("default") is not True:
+            out.append((ref, "不是默认查询"))
+        else:
+            out.append((ref, "ok"))
+    return out
+
 
 def log_query(
     path: Path | None,

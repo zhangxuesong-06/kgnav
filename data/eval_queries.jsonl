@@ -1,0 +1,2 @@
+{"ts": 1794614400, "graph": "eval_synth.json", "src": "a", "dst": "c", "found": false, "hops": [], "default": true}
+{"ts": 1794700800, "graph": "eval_synth.json", "src": "a", "dst": "i", "found": true, "hops": [1], "default": true}

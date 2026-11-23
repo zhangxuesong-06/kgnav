@@ -21,7 +21,7 @@ from nav import (
     method_members,
     neighbors,
 )
-from querylog import QueryRef, log_query
+from querylog import QueryRef, log_query, verify_refs
 
 HERE = Path(__file__).parent
 LOG = HERE / "data" / "queries.jsonl"
@@ -37,6 +37,7 @@ def run(
     k: int,
     why: bool = False,
     review: bool = True,
+    log_path: str | None = None,
 ):
     nav = NAVIGATORS[NAVIGATOR](kinds=kinds, k=k, review=review)
     paths = nav.route(g, src, dst)
@@ -47,14 +48,14 @@ def run(
         return paths
     for i, p in enumerate(paths, 1):
         print(f"路径 {i}   cost {p.cost:<6.2f} confidence {p.confidence:<5.2f} {len(p.nodes) - 1} 跳")
-        print("  " + _chain(g, p, why))
+        print("  " + _chain(g, p, why, log_path))
         print("  " + p.note + "\n")
     if len(paths) < k:
         print(f"只找到 {len(paths)} 条走法（要 {k} 条）。缺边是常态，不为凑数降门槛。")
     return paths
 
 
-def _chain(g: Graph, p, why: bool = False) -> str:
+def _chain(g: Graph, p, why: bool = False, log_path: str | None = None) -> str:
     parts = [f"《{g.title(p.nodes[0])}》"]
     for dst, edge in zip(p.nodes[1:], p.hop_edges):
         # (逆)：那句话其实在 B 里，是 B 提到了 A，不是 A 指向 B。
@@ -64,14 +65,14 @@ def _chain(g: Graph, p, why: bool = False) -> str:
     line = "".join(parts)
     if why:
         line += "\n" + "\n".join(
-            "   证据 " + _ev(edge, dst) for dst, edge in zip(p.nodes[1:], p.hop_edges)
+            "   证据 " + _ev(edge, dst, log_path) for dst, edge in zip(p.nodes[1:], p.hop_edges)
         )
     return line
 
 
-def _ev(edge: Edge, dst: str) -> str:
+def _ev(edge: Edge, dst: str, log_path: str | None = None) -> str:
     if edge.kind == "cooccur":
-        return _query_evidence(edge.quote, edge.query_refs)
+        return _query_evidence(edge.quote, edge.query_refs, edge.src, edge.dst, log_path)
     back = " ←反向" if edge.kind == "link" and edge.src == dst else ""
     if edge.n:
         quote = f"「{edge.quote}」" if edge.quote else ""
@@ -81,11 +82,34 @@ def _ev(edge: Edge, dst: str) -> str:
     return "—（这条边没有留下证据）"
 
 
-def _query_evidence(summary: str, refs: tuple[QueryRef, ...]) -> str:
-    summary = f"查询汇总：{summary}。" if summary else ""
-    if refs:
-        return summary + "日志行：" + "、".join(f"{name}:{line}" for name, line in refs)
-    return summary + "缺少原始查询行引用"
+def _ref_log_path(name: str, override: str | None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    p = HERE / "data" / name
+    return p if p.exists() else Path(name)
+
+
+def _query_evidence(
+    summary: str,
+    refs: tuple[QueryRef, ...],
+    a: str,
+    b: str,
+    log_path: str | None = None,
+) -> str:
+    """查询汇总 + 日志行；逐行核对，追加不影响旧行号，替换/缺日志会当场标出来。"""
+    head = f"查询汇总：{summary}。" if summary else ""
+    if not refs:
+        return head + "缺少原始查询行引用（旧图）"
+    if not a or not b:
+        return head + "日志行：" + "、".join(f"{name}:{line}" for name, line in refs)
+    parts = []
+    for name in sorted({ref[0] for ref in refs}):
+        group = [ref for ref in refs if ref[0] == name]
+        path = _ref_log_path(name, log_path)
+        for ref, status in verify_refs(path, group, a, b):
+            mark = "" if status == "ok" else f"（{status}）"
+            parts.append(f"{ref[0]}:{ref[1]}{mark}")
+    return head + "日志行：" + "、".join(parts)
 
 
 def _header(
@@ -184,7 +208,13 @@ def _member_preview(g: Graph, members, limit: int = 2) -> str:
     return "；".join(parts) + more
 
 
-def _render_about(g: Graph, nb: dict, limit: int = 8, seed: str | None = None) -> list[str]:
+def _render_about(
+    g: Graph,
+    nb: dict,
+    limit: int = 8,
+    seed: str | None = None,
+    log_path: str | None = None,
+) -> list[str]:
     """把邻域渲染成行。概念在最前，每组截断并报剩余数；方法枢纽会展开一行成员。"""
     lines: list[str] = []
     for group in GROUPS:
@@ -200,7 +230,7 @@ def _render_about(g: Graph, nb: dict, limit: int = 8, seed: str | None = None) -
                 f"#{x.n}" if x.n else (f"「{x.evidence}」" if x.evidence else "")
             )
             if x.kind == "cooccur":
-                ev = _query_evidence(x.evidence, x.query_refs)
+                ev = _query_evidence(x.evidence, x.query_refs, seed or "", x.node, log_path)
             mark = "（回顾型）" if x.review else ""
             tail = f"  {ev}" if ev else ""
             lines.append(f"  · 《{g.title(x.node)}》  [{tag}]{mark}{tail}")
@@ -233,7 +263,14 @@ def _show_concept(g: Graph, name: str, kinds: tuple[str, ...] = tuple(EDGE_KINDS
     return 0
 
 
-def _show_about(g: Graph, name: str, kinds: tuple[str, ...], review: bool, limit: int) -> int:
+def _show_about(
+    g: Graph,
+    name: str,
+    kinds: tuple[str, ...],
+    review: bool,
+    limit: int,
+    log_path: str | None = None,
+) -> int:
     if limit < 1:
         print("--about-limit 至少是 1。")
         return 2
@@ -245,7 +282,7 @@ def _show_about(g: Graph, name: str, kinds: tuple[str, ...], review: bool, limit
     flag = "" if review else "    已排除回顾型引用"
     print(f"《{g.title(nid)}》    {nid}    1 跳邻域{flag}")
     print("─" * 72)
-    lines = _render_about(g, nb, limit, nid)
+    lines = _render_about(g, nb, limit, nid, log_path)
     if lines:
         print("\n".join(lines))
         return 0
@@ -279,6 +316,7 @@ def main() -> int:
     ap.add_argument("--no-tag", action="store_true", help="整类关掉手工标签边")
     ap.add_argument("--no-method", action="store_true", help="整类关掉方法枢纽（同方法边）")
     ap.add_argument("--no-log", action="store_true", help="这次查询不写进 data/queries.jsonl（不产生共现证据）")
+    ap.add_argument("--queries-log", help="核对共现证据时读的查询日志；默认按图里的文件名去 data/ 找")
     a = ap.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -308,7 +346,7 @@ def main() -> int:
     if a.method:
         return _show_method(g, a.method, kinds)
     if a.about:
-        return _show_about(g, a.about, kinds, not a.no_review, a.about_limit)
+        return _show_about(g, a.about, kinds, not a.no_review, a.about_limit, a.queries_log)
     if a.concept:
         return _show_concept(g, a.concept, kinds)
     if not a.src or not a.dst:
@@ -332,7 +370,7 @@ def main() -> int:
         print(f"同一个节点：《{g.title(src)}》，用不着找路。")
         return 0
     default = not (a.no_review or any(off.values()))
-    paths = run(g, src, dst, kinds, a.k, a.why, not a.no_review)
+    paths = run(g, src, dst, kinds, a.k, a.why, not a.no_review, a.queries_log)
     if not a.no_log and not log_query(LOG, gp.name, src, dst, paths, default=default):
         print("（提示：查询日志没写进去，共现边不会增长——看看 data/ 的权限。）", file=sys.stderr)
     return 0

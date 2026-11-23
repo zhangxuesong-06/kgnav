@@ -19,7 +19,7 @@
     { "from": "g",   "to": "hub", "kind": "method",  "n": 7, "quote": "提到「手眼标定」（方法：手眼标定） 原话：…也提到…" },
     { "from": "h",   "to": "hub", "kind": "method",  "quote": "" },
     { "from": "a",   "to": "c",   "kind": "cooccur", "quote": "你问过 2 次" },
-    { "from": "a",   "to": "i",   "kind": "cooccur", "quote": "你在 2 天里问过 2 次", "query_refs": [["queries.jsonl", 3]] },
+    { "from": "a",   "to": "i",   "kind": "cooccur", "quote": "你在 2 天里问过 2 次", "query_refs": [["eval_queries.jsonl", 2]] },
     { "from": "d",   "to": "a",   "kind": "link",    "n": 4, "quote": "…见 #4 这条…" },
     { "from": "a",   "to": "e",   "kind": "link",    "n": 1, "quote": "…提到 #5 戊…" }
   ]

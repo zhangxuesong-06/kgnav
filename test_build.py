@@ -192,9 +192,11 @@ def test_cooccur_query_evidence() -> int:
         graph_path.write_text(json.dumps(graph_json), encoding="utf-8")
         graph = load(graph_path)
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            hop = _hops(run(graph, "r1", "r2", ("cooccur",), 1, why=True)[0])[0]
+            hop = _hops(run(graph, "r1", "r2", ("cooccur",), 1, why=True, log_path=str(log))[0])[0]
         about = _about_row(graph, "甲", "r1")["variants"]["默认"]["共现"][0]
-        neighborhood = "\n".join(_render_about(graph, neighbors(graph, "r1")))
+        neighborhood = "\n".join(
+            _render_about(graph, neighbors(graph, "r1"), seed="r1", log_path=str(log))
+        )
         locator = f"{log.name}:6"
         ok = (
             locator in output.getvalue()
@@ -203,6 +205,19 @@ def test_cooccur_query_evidence() -> int:
             and hop["query_refs"] == about["query_refs"] == refs
             and not hop["evidence_missing"]
         )
+        # 原文件被替换：行号还在、内容换了，必须当场标失效
+        lines = log.read_text(encoding="utf-8").splitlines()
+        lines[5] = json.dumps({"graph": "g.json", "src": "r1", "dst": "r3", "ts": 1, "default": True})
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        stale = "\n".join(
+            _render_about(graph, neighbors(graph, "r1"), seed="r1", log_path=str(log))
+        )
+        # 日志不在：明确说无法回查
+        log.unlink()
+        gone = "\n".join(
+            _render_about(graph, neighbors(graph, "r1"), seed="r1", log_path=str(log))
+        )
+        ok = ok and "不是这条查询" in stale and "日志不在" in gone
     print(f"共现可回查原始查询行：{'通过' if ok else '失败'}")
     return int(not ok)
 
@@ -472,6 +487,136 @@ def test_method_skipped_reported() -> int:
     return bad
 
 
+def test_verify_refs() -> int:
+    """文件名 + 行号只在“只追加”时够用；替换、同名另一份、缺日志要能当场看出来。"""
+    from querylog import verify_refs
+
+    bad = 0
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        log = d / "q.jsonl"
+        good = {"graph": "g.json", "src": "r1", "dst": "r2", "ts": 100, "default": True}
+        log.write_text("{坏行\n\n" + json.dumps(good) + "\n", encoding="utf-8")
+        refs = [(log.name, 3)]
+        if verify_refs(log, refs, "r1", "r2") != [((log.name, 3), "ok")]:
+            bad += 1
+            print("  ✗ 正常行没核过")
+        with log.open("a", encoding="utf-8") as f:  # 追加不影响旧行号
+            f.write(json.dumps({"graph": "g.json", "src": "r2", "dst": "r3", "default": True}) + "\n")
+        if verify_refs(log, refs, "r1", "r2") != [((log.name, 3), "ok")]:
+            bad += 1
+            print("  ✗ 追加后旧行号失效了")
+        # 同名另一份日志：同名不代表同一份
+        other = d / "other"
+        other.mkdir()
+        (other / log.name).write_text(
+            "{坏行\n\n" + json.dumps({"graph": "g.json", "src": "r1", "dst": "r9", "default": True}) + "\n",
+            encoding="utf-8",
+        )
+        status = verify_refs(other / log.name, refs, "r1", "r2")
+        if status != [((log.name, 3), "不是这条查询")]:
+            bad += 1
+            print(f"  ✗ 同名另一份日志没被识破：{status}")
+        # 原位替换：行号还在，内容换了
+        log.write_text(
+            "{坏行\n\n" + json.dumps({"graph": "g.json", "src": "r1", "dst": "r9", "default": True}) + "\n",
+            encoding="utf-8",
+        )
+        status = verify_refs(log, refs, "r1", "r2")
+        if status != [((log.name, 3), "不是这条查询")]:
+            bad += 1
+            print(f"  ✗ 替换后的日志没被识破：{status}")
+        # 缺日志
+        if verify_refs(d / "没有.jsonl", refs, "r1", "r2") != [((log.name, 3), "日志不在")]:
+            bad += 1
+            print("  ✗ 缺日志没标出来")
+        # 消融查询不算注意力
+        log.write_text(
+            json.dumps({"graph": "g.json", "src": "r1", "dst": "r2", "default": False}) + "\n",
+            encoding="utf-8",
+        )
+        if verify_refs(log, [(log.name, 1)], "r1", "r2") != [((log.name, 1), "不是默认查询")]:
+            bad += 1
+            print("  ✗ 消融查询没被排除")
+    print(f"日志引用核对：{'通过' if not bad else '失败'}")
+    return bad
+
+
+def test_selected_edge_follows_switches() -> int:
+    """同一对节点有两条边时，关掉一类边，输出应换成实际选中的那条边的证据。"""
+    import contextlib
+    import io
+
+    from cli import run
+    from graph import EDGE_KINDS, load
+
+    bad = 0
+    recs = [
+        message(1, "s1", "t1", "甲提到 #2 这条"),
+        episode(2, "s1", "t1", 1, "任务摘录：第二轮"),
+    ]
+    graph_json, _ = build(recs, use_window=False)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "g.json"
+        p.write_text(json.dumps(graph_json), encoding="utf-8")
+        g = load(p)
+
+        def out(kinds):
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                run(g, "r1", "r2", kinds, 1, why=True)
+            return buf.getvalue()
+
+        with_link = out(tuple(EDGE_KINDS))
+        no_link = out(tuple(k for k in EDGE_KINDS if k != "link"))
+    if "─显式链接→" not in with_link or "─同来源→" in with_link:
+        bad += 1
+        print(f"  ✗ 默认应走显式链接：\n{with_link}")
+    if "─同来源→" not in no_link or "─显式链接→" in no_link:
+        bad += 1
+        print(f"  ✗ 关掉链接后应改走同来源：\n{no_link}")
+    if "#1「甲提到 #2 这条」" not in with_link or "同一轮：turnID 对得上" not in no_link:
+        bad += 1
+        print("  ✗ 证据没跟着实际选中的边切换")
+    print(f"关边按实际选边显示：{'通过' if not bad else '失败'}")
+    return bad
+
+
+def test_reverse_link_display() -> int:
+    """反向走显式链接时，路径和证据都要标出真实方向。"""
+    import contextlib
+    import io
+
+    from cli import run
+    from graph import EDGE_KINDS, load
+
+    bad = 0
+    recs = [
+        message(1, "s1", "t1", "甲提到 #2 这条"),
+        episode(2, "s1", "t1", 1, "任务摘录：第二轮"),
+    ]
+    graph_json, _ = build(recs, use_window=False)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "g.json"
+        p.write_text(json.dumps(graph_json), encoding="utf-8")
+        g = load(p)
+
+        def out(src, dst):
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                run(g, src, dst, tuple(EDGE_KINDS), 1, why=True)
+            return buf.getvalue()
+
+        forward = out("r1", "r2")
+        reverse = out("r2", "r1")
+    if "(逆)" in forward or "←反向" in forward:
+        bad += 1
+        print(f"  ✗ 正向不该标逆：\n{forward}")
+    if "─显式链接(逆)→" not in reverse or "←反向" not in reverse:
+        bad += 1
+        print(f"  ✗ 反向没标出真实方向：\n{reverse}")
+    print(f"反向引用方向：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def test_log_roundtrip() -> int:
     """CLI 写的日志必须能被导出器原样读回来。"""
     from querylog import log_query, read_queries
@@ -534,6 +679,9 @@ def main() -> int:
         test_ref_boundaries,
         test_config_error,
         test_method_skipped_reported,
+        test_verify_refs,
+        test_selected_edge_follows_switches,
+        test_reverse_link_display,
         test_log_roundtrip,
     ):
         bad += fn()
