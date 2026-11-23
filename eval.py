@@ -20,7 +20,7 @@ from collections import Counter
 from pathlib import Path
 
 from graph import CN, EDGE_KINDS, graph_file, load
-from nav import GROUPS, Navigator, dead_end, neighbors
+from nav import GROUPS, Navigator, dead_end, method_members, neighbors
 
 HERE = Path(__file__).parent
 PUBLIC = HERE / "eval.json"
@@ -162,9 +162,11 @@ def _about_row(g, desc: str, seed: str) -> dict:
     for vlabel, off, review in VARIANTS:
         nb = neighbors(g, nid, _kinds(off), review)
         # 存身份、关系类型和证据，不只存数量：同组换错人时数量不变，基线就瞎了
-        row["variants"][vlabel] = {
-            group: [
-                {
+        view: dict[str, list[dict]] = {}
+        for group in GROUPS:
+            items = []
+            for x in nb[group]:
+                item = {
                     "node": x.node,
                     "title": g.title(x.node),
                     "kind": x.kind,
@@ -174,10 +176,22 @@ def _about_row(g, desc: str, seed: str) -> dict:
                     "review": x.review,
                     **({"query_refs": list(x.query_refs)} if x.kind == "cooccur" else {}),
                 }
-                for x in nb[group]
-            ]
-            for group in GROUPS
-        }
+                # 方法枢纽的二跳成员也要能核对：换错人、原话变了、来源缺失都要能比出来
+                if group == "概念" and g.title(x.node).startswith("方法："):
+                    item["members"] = [
+                        {
+                            "node": m.node,
+                            "title": g.title(m.node),
+                            "n": m.n,
+                            "evidence": m.evidence,
+                            "review": m.review,
+                            "evidence_missing": not (m.n or m.evidence),
+                        }
+                        for m in method_members(g, x.node, exclude=nid)
+                    ]
+                items.append(item)
+            view[group] = items
+        row["variants"][vlabel] = view
     return row
 
 
@@ -203,6 +217,20 @@ def _summary(rows: list[dict], about: list[dict]) -> dict:
         ),
         "hops_without_evidence": sum(
             1 for r in rows for h in r.get("hops_detail", []) if h["evidence_missing"]
+        ),
+        "second_hop_members": sum(
+            len(m.get("members", []))
+            for view in about_default
+            for members in view.values()
+            for m in members
+        ),
+        "second_hop_without_evidence": sum(
+            1
+            for view in about_default
+            for members in view.values()
+            for m in members
+            for mm in m.get("members", [])
+            if mm["evidence_missing"]
         ),
     }
 
@@ -332,6 +360,8 @@ def render(snap: dict) -> str:
                 parts.append(f"逐跳证据缺 {s['hops_without_evidence']} 处")
             if s["neighbors_without_evidence"]:
                 parts.append(f"邻居证据缺 {s['neighbors_without_evidence']} 条")
+            if s["second_hop_without_evidence"]:
+                parts.append(f"二跳证据缺 {s['second_hop_without_evidence']} 条")
             lines.append("汇总：" + "；".join(parts))
         if g["about"]:
             lines.append("")

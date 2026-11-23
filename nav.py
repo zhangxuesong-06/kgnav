@@ -320,6 +320,32 @@ def concept_members(g: Graph, name: str) -> tuple[list[str], list[str]]:
     return sorted(members), names
 
 
+@dataclass(frozen=True)
+class MethodMember:
+    """方法枢纽的二跳成员：稳定节点 ID + 支持这条边的记录号和原话。"""
+
+    node: str
+    n: int | None
+    evidence: str
+    review: bool = False
+
+
+def method_members(g: Graph, hub: str, exclude: str | None = None) -> list[MethodMember]:
+    """谁提到这个方法，靠哪条记录号和哪句原话。
+
+    CLI 的二跳预览和评测快照共用这一份，免得两边各算一遍再各错一次。
+    """
+    out: dict[str, MethodMember] = {}
+    for e in g.edges:
+        if e.kind != "method" or hub not in (e.src, e.dst):
+            continue
+        node = e.src if e.dst == hub else e.dst
+        if node == exclude or node in out:
+            continue
+        out[node] = MethodMember(node, e.n, e.quote or "", e.review)
+    return [out[k] for k in sorted(out)]
+
+
 def _key(a: str, b: str, kind: str) -> tuple[str, str, str]:
     return (a, b, kind) if a <= b else (b, a, kind)
 

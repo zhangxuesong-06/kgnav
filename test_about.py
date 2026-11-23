@@ -240,9 +240,46 @@ def check_list_methods_switch() -> int:
     return bad
 
 
+def check_concept_expand_evidence() -> int:
+    """二跳成员要能凭 ID、记录号和原话核对；截短标题相同也必须分得开。"""
+    bad = 0
+    from cli import _render_about
+
+    prefix = "项目庚：手眼标定的两套方案里的第一套"
+    titles = {"a": "A 种子", "h": "方法：X", "m1": prefix + "甲", "m2": prefix + "乙"}
+    edges = [
+        Edge("a", "h", "method", 1, "提到「x」（方法：X）", False),
+        Edge("m1", "h", "method", 2, "提到「x」（方法：X） 原话：…甲…", False),
+        Edge("m2", "h", "method", 3, "提到「x」（方法：X） 原话：…乙…", False),
+    ]
+    if titles["m1"][:18] != titles["m2"][:18]:
+        bad += 1
+        print("  ✗ 对照前提不成立：两个标题前 18 字应相同")
+    g = Graph(titles, edges, dict(titles), turns={})
+    text = "\n".join(_render_about(g, neighbors(g, "a"), limit=5, seed="a"))
+    for want in ("[m1]", "[m2]", "#2", "#3", "提到「x」", "原话"):
+        if want not in text:
+            bad += 1
+            print(f"  ✗ 二跳预览缺 {want!r}：\n{text}")
+
+    # 缺证据的方法边要明说，不能只留一个截短标题
+    g2 = Graph(
+        {"a": "A 种子", "h": "方法：X", "x": "X 没留原话"},
+        [Edge("a", "h", "method", 1, "提到「x」", False), Edge("x", "h", "method", None, "", False)],
+        {},
+        turns={},
+    )
+    text2 = "\n".join(_render_about(g2, neighbors(g2, "a"), limit=5, seed="a"))
+    if "缺证据" not in text2 or "[x]" not in text2:
+        bad += 1
+        print(f"  ✗ 缺证据的二跳成员没标出来：\n{text2}")
+    print(f"二跳成员核对：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def main() -> int:
     bad = check() + check_render() + check_concept_expand() + check_concept_members()
-    bad += check_list_methods_switch()
+    bad += check_list_methods_switch() + check_concept_expand_evidence()
     print("全部通过" if not bad else f"**{bad} 处失败**")
     return 1 if bad else 0
 

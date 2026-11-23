@@ -11,7 +11,16 @@ import sys
 from pathlib import Path
 
 from graph import CN, EDGE_KINDS, Edge, Graph, graph_file, load
-from nav import Bidirectional, GROUPS, Navigator, concept_members, cut_kinds, dead_end, neighbors
+from nav import (
+    Bidirectional,
+    GROUPS,
+    Navigator,
+    concept_members,
+    cut_kinds,
+    dead_end,
+    method_members,
+    neighbors,
+)
 from querylog import QueryRef, log_query
 
 HERE = Path(__file__).parent
@@ -156,6 +165,25 @@ def _print_skipped(skipped: dict[str, str]) -> None:
         print(f"  {name}：{why}")
 
 
+def _clip(text: str, width: int = 40) -> str:
+    return text if len(text) <= width else text[:width] + "…"
+
+
+def _member_preview(g: Graph, members, limit: int = 2) -> str:
+    """二跳成员：稳定 ID + 支持这条边的记录号 + 原话。
+
+    标题仍截短（阅读用），定位靠 ID——两个同前缀成员截断后一样，只有 ID 能分开。
+    """
+    parts = []
+    for m in members[:limit]:
+        ev = f"#{m.n}「{_clip(m.evidence)}」" if m.n and m.evidence else (
+            f"「{_clip(m.evidence)}」" if m.evidence else "缺证据"
+        )
+        parts.append(f"[{m.node}]《{g.title(m.node)[:18]}》 {ev}")
+    more = "…" if len(members) > limit else ""
+    return "；".join(parts) + more
+
+
 def _render_about(g: Graph, nb: dict, limit: int = 8, seed: str | None = None) -> list[str]:
     """把邻域渲染成行。概念在最前，每组截断并报剩余数；方法枢纽会展开一行成员。"""
     lines: list[str] = []
@@ -176,18 +204,13 @@ def _render_about(g: Graph, nb: dict, limit: int = 8, seed: str | None = None) -
             mark = "（回顾型）" if x.review else ""
             tail = f"  {ev}" if ev else ""
             lines.append(f"  · 《{g.title(x.node)}》  [{tag}]{mark}{tail}")
-            # 方法枢纽再走一跳：把"还谁用过"直接写出来，否则记录种子看不到举一反三
+            # 方法枢纽再走一跳：把"还谁提到过它"直接写出来，并且每条都能凭 ID 和记录号回查
             if group == "概念" and seed and g.title(x.node).startswith("方法："):
-                members = sorted(
-                    {
-                        e.src if e.dst == x.node else e.dst
-                        for e in g.edges
-                        if x.node in (e.src, e.dst) and e.kind == "method" and seed not in (e.src, e.dst)
-                    }
-                )
+                members = method_members(g, x.node, exclude=seed)
                 if members:
-                    show = "".join(f"《{g.title(m)[:18]}》" for m in members[:2])
-                    lines.append(f"      ↳ 另外 {len(members)} 条也提到它：{show}…")
+                    lines.append(
+                        f"      ↳ 另外 {len(members)} 条也提到它：{_member_preview(g, members)}"
+                    )
         if len(items) > limit:
             lines.append(f"  …还有 {len(items) - limit} 条")
     return lines

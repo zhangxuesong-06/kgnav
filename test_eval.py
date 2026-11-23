@@ -119,11 +119,11 @@ def check_about_identity() -> int:
     if ref != {"d": "in", "e": "out"}:
         bad += 1
         print(f"  ✗ 引用方向不对：{ref}")
-    if [x["node"] for x in base["共现"]] != ["c"]:
+    if {x["node"] for x in base["共现"]} != {"c", "i"}:
         bad += 1
         print(f"  ✗ 共现组不对：{base['共现']}")
     off = about["a"]["variants"]["关同方法"]
-    if off["概念"] or [x["node"] for x in off["共现"]] != ["c"]:
+    if off["概念"] or {x["node"] for x in off["共现"]} != {"c", "i"}:
         bad += 1
         print(f"  ✗ 关方法后概念应清空、共现应保留：{off}")
     hub = {x["node"]: x for x in about["hub"]["variants"]["默认"]["概念"]}
@@ -172,11 +172,18 @@ def check_evidence_traceability() -> int:
     synth_hops = [h for row in synth["paths"] for h in row.get("hops_detail", [])]
     if (
         synth["summary"]["hops_without_evidence"] != 1
-        or synth["summary"]["neighbors_without_evidence"] != 1
+        or synth["summary"]["neighbors_without_evidence"] != 2  # 旧共现 1 + 没留原话的方法边 1
+        or synth["summary"]["second_hop_without_evidence"] != 1
         or any(h["evidence_missing"] != (h["kind"] == "cooccur") for h in synth_hops)
     ):
         bad += 1
         print("  ✗ 合成图的旧共现只有汇总，应标为缺原始查询引用")
+    about_a = next(r for r in synth["about"] if r["label"] == "a")
+    co = {x["node"]: x for x in about_a["variants"]["默认"]["共现"]}
+    refs = [list(r) for r in (co["i"].get("query_refs") or [])]
+    if co["c"].get("query_refs") or refs != [["queries.jsonl", 3]]:
+        bad += 1
+        print("  ✗ 共现证据应区分旧边缺失和可回查的日志行")
     print(f"证据回溯：{'通过' if not bad else '失败'}")
     return bad
 
@@ -192,6 +199,59 @@ def check_changed_path_quote() -> int:
     return int(not ok)
 
 
+def check_second_hop() -> int:
+    """二跳成员入快照：换人、原话变化、缺来源都要能被 --compare 抓出来。"""
+    bad = 0
+    snap = ev.collect(ev.load_cases([HERE / "eval.json"]))
+    about = {r["label"]: r for r in snap["graphs"]["eval_synth.json"]["about"]}
+    concept = about["a"]["variants"]["默认"]["概念"]
+    if len(concept) != 1 or concept[0]["node"] != "hub":
+        bad += 1
+        print(f"  ✗ 概念组应只有方法枢纽：{concept}")
+        return bad
+    members = {m["node"]: m for m in concept[0].get("members", [])}
+    if set(members) != {"b", "f", "g", "h"}:
+        bad += 1
+        print(f"  ✗ 二跳成员不全：{sorted(members)}")
+    if "尚未实施" not in members.get("b", {}).get("title", ""):
+        bad += 1
+        print("  ✗ 二跳成员应带可核对的标题")
+    if not members.get("b", {}).get("evidence", "").startswith("提到"):
+        bad += 1
+        print("  ✗ 词面命中只能写“提到”")
+    if not members.get("h", {}).get("evidence_missing"):
+        bad += 1
+        print("  ✗ 没留原话的方法边应标缺证据")
+    if members.get("f", {}).get("title", "")[:18] != members.get("g", {}).get("title", "")[:18]:
+        bad += 1
+        print("  ✗ 对照前提不成立：两个同前缀成员前 18 字应相同")
+    off = about["a"]["variants"]["关同方法"]
+    if off["概念"] or any("members" in m for view in off.values() for m in view):
+        bad += 1
+        print(f"  ✗ 关方法后二跳成员没消失：{off}")
+    if [x["node"] for x in off["共现"]] != ["c", "i"]:
+        bad += 1
+        print("  ✗ 关方法后共现邻居应保留")
+
+    # 换人：总数不变，只换一个二跳成员
+    changed = json.loads(ev.dumps(snap))
+    row = next(r for r in changed["graphs"]["eval_synth.json"]["about"] if r["label"] == "a")
+    row["variants"]["默认"]["概念"][0]["members"][0]["node"] = "zzz"
+    if not any(d[2] == "a" and d[3] == "默认" for d in ev.diff(snap, changed)):
+        bad += 1
+        print("  ✗ 二跳成员换错人没被比较模式标出")
+
+    # 原话变化
+    changed = json.loads(ev.dumps(snap))
+    row = next(r for r in changed["graphs"]["eval_synth.json"]["about"] if r["label"] == "a")
+    row["variants"]["默认"]["概念"][0]["members"][0]["evidence"] = "替换的原话"
+    if not any(d[2] == "a" and d[3] == "默认" for d in ev.diff(snap, changed)):
+        bad += 1
+        print("  ✗ 二跳原话变化没被比较模式标出")
+    print(f"二跳成员快照：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def main() -> int:
     bad = (
         check_cases()
@@ -202,6 +262,7 @@ def main() -> int:
         + check_same_count_wrong_member()
         + check_evidence_traceability()
         + check_changed_path_quote()
+        + check_second_hop()
     )
     print("全部通过" if not bad else f"**{bad} 处失败**")
     return 1 if bad else 0
