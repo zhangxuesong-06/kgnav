@@ -18,6 +18,8 @@ from nav import (
     concept_members,
     cut_kinds,
     dead_end,
+    frontier,
+    map_view,
     method_members,
     neighbors,
 )
@@ -208,15 +210,30 @@ def _member_preview(g: Graph, members, limit: int = 2) -> str:
     return "；".join(parts) + more
 
 
+def _frontier_evidence(edge: Edge, log_path: str | None) -> str:
+    if edge.kind == "cooccur":
+        return _query_evidence(edge.quote, edge.query_refs, edge.src, edge.dst, log_path)
+    if edge.n:
+        return f"#{edge.n}「{edge.quote}」" if edge.quote else f"#{edge.n}"
+    if edge.quote:
+        return f"「{edge.quote}」"
+    return "缺证据"
+
+
 def _render_about(
     g: Graph,
     nb: dict,
     limit: int = 8,
     seed: str | None = None,
     log_path: str | None = None,
+    kinds: tuple[str, ...] = tuple(EDGE_KINDS),
+    review: bool = True,
+    depth: int = 1,
 ) -> list[str]:
     """把邻域渲染成行。概念在最前，每组截断并报剩余数；方法枢纽会展开一行成员。"""
     lines: list[str] = []
+    shown_nodes = {x.node for items in nb.values() for x in items}
+    previewed: set[str] = set()
     for group in GROUPS:
         items = nb.get(group, [])
         if not items:
@@ -235,14 +252,40 @@ def _render_about(
             tail = f"  {ev}" if ev else ""
             lines.append(f"  · 《{g.title(x.node)}》  [{tag}]{mark}{tail}")
             # 方法枢纽再走一跳：把"还谁提到过它"直接写出来，并且每条都能凭 ID 和记录号回查
-            if group == "概念" and seed and g.title(x.node).startswith("方法："):
+            if depth < 3 and group == "概念" and seed and g.title(x.node).startswith("方法："):
                 members = method_members(g, x.node, exclude=seed)
                 if members:
                     lines.append(
                         f"      ↳ 另外 {len(members)} 条也提到它：{_member_preview(g, members)}"
                     )
+                    if depth == 2:  # depth 2 保留预览，二跳层不重复预览里的成员
+                        previewed.update(m.node for m in members[:2])
         if len(items) > limit:
             lines.append(f"  …还有 {len(items) - limit} 条")
+    if depth >= 2 and seed:
+        layers = frontier(
+            g,
+            seed,
+            depth=depth,
+            kinds=kinds,
+            review=review,
+            exclude=shown_nodes | previewed,
+        )
+        for d in range(2, depth + 1):
+            entries = layers.get(d, [])
+            lines.append("")
+            lines.append(f"更远 · {d} 跳 · {len(entries)}")
+            if not entries:
+                lines.append(f"  {d} 跳没有新的节点（都已在上面的组里）。")
+                continue
+            for e in entries[:limit]:
+                rev = "(逆)" if e.reverse else ""
+                ev = _frontier_evidence(e.edge, log_path)
+                lines.append(
+                    f"  · 《{g.title(e.node)}》  经《{g.title(e.via)}》[{CN[e.edge.kind]}{rev}]  {ev}"
+                )
+            if len(entries) > limit:
+                lines.append(f"  …还有 {len(entries) - limit} 条")
     return lines
 
 
@@ -263,6 +306,43 @@ def _show_concept(g: Graph, name: str, kinds: tuple[str, ...] = tuple(EDGE_KINDS
     return 0
 
 
+def _show_map(g: Graph, name: str, kinds: tuple[str, ...], review: bool) -> int:
+    """导航方位：分量、出口、附近地标、附近转乘站。"""
+    nid, hits = g.resolve(name)
+    if not nid:
+        _complain(g, name, hits)
+        return 2
+    mv = map_view(g, nid, kinds, review)
+    flag = "" if review else "    已排除回顾型引用"
+    print(f"《{g.title(nid)}》    {nid}    导航方位{flag}")
+    print("─" * 72)
+    if mv.degree:
+        kinds_txt = "、".join(f"{CN[k]} {n}" for k, n in mv.exits)
+        print(f"所在分量：{mv.component} 个节点；1 跳出口：{mv.degree} 个（{kinds_txt}）")
+    else:
+        print(f"所在分量：{mv.component} 个节点；没有出口。")
+        cut = cut_kinds(g, nid, kinds, review)
+        if cut:
+            print(f"它只连着被当前开关关掉的边（{'、'.join(cut)}），换个开关再看。")
+        else:
+            print("用 --about 看它是否挂到了方法/标签骨架。")
+    if mv.landmarks:
+        print("地标（方法枢纽，4 跳内）：")
+        for lid, d in mv.landmarks[:5]:
+            print(f"  {d} 跳  《{g.title(lid)}》")
+    else:
+        print("4 跳内没有方法枢纽。")
+    if mv.bridges:
+        print("转乘站（2 跳内，去掉它会分开这附近）：")
+        for bid, d in mv.bridges[:5]:
+            print(f"  {d} 跳  《{g.title(bid)}》")
+    else:
+        print("2 跳内没有转乘站。")
+    if mv.seed_split > 1:
+        print(f"你正站在转乘站上：去掉它会把这附近分成 {mv.seed_split} 块。")
+    return 0
+
+
 def _show_about(
     g: Graph,
     name: str,
@@ -270,6 +350,7 @@ def _show_about(
     review: bool,
     limit: int,
     log_path: str | None = None,
+    depth: int = 2,
 ) -> int:
     if limit < 1:
         print("--about-limit 至少是 1。")
@@ -280,9 +361,10 @@ def _show_about(
         return 2
     nb = neighbors(g, nid, kinds, review)
     flag = "" if review else "    已排除回顾型引用"
-    print(f"《{g.title(nid)}》    {nid}    1 跳邻域{flag}")
+    label = "1 跳邻域" if depth == 1 else f"1 跳邻域 + 更远（{depth} 跳）"
+    print(f"《{g.title(nid)}》    {nid}    {label}{flag}")
     print("─" * 72)
-    lines = _render_about(g, nb, limit, nid, log_path)
+    lines = _render_about(g, nb, limit, nid, log_path, kinds, review, depth)
     if lines:
         print("\n".join(lines))
         return 0
@@ -302,8 +384,10 @@ def main() -> int:
     ex.add_argument("--method", help="以某个方法为中心：看它落到哪些记录（举一反三）")
     ex.add_argument("--methods", action="store_true", help="列出所有方法枢纽")
     ex.add_argument("--about", help="以某个节点为中心：看它的邻域（新的主入口）")
+    ex.add_argument("--map", help="以某个节点为中心：看导航方位（分量、地标、转乘站）")
     ex.add_argument("--concept", help="以某个标签为中心：看这个标签下有哪些记录")
     ap.add_argument("--about-limit", type=int, default=8, help="每组最多显示几条")
+    ap.add_argument("--depth", type=int, choices=(1, 2, 3), default=None, help="--about 的跳数：1/2/3，默认 2")
     ap.add_argument("-k", type=int, default=3, help="要几条候选路径")
     ap.add_argument("--no-semantic", action="store_true", help="整类关掉语义近邻边，再跑一遍看区别")
     ap.add_argument("--no-link", action="store_true", help="整类关掉显式链接边")
@@ -321,6 +405,10 @@ def main() -> int:
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+
+    if a.depth is not None and not a.about:
+        print("--depth 只能和 --about 一起用。")
+        return 2
 
     off = {
         "semantic": a.no_semantic,
@@ -345,8 +433,12 @@ def main() -> int:
         return _list_methods(g, kinds)
     if a.method:
         return _show_method(g, a.method, kinds)
+    if a.map:
+        return _show_map(g, a.map, kinds, not a.no_review)
     if a.about:
-        return _show_about(g, a.about, kinds, not a.no_review, a.about_limit, a.queries_log)
+        return _show_about(
+            g, a.about, kinds, not a.no_review, a.about_limit, a.queries_log, a.depth or 2
+        )
     if a.concept:
         return _show_concept(g, a.concept, kinds)
     if not a.src or not a.dst:

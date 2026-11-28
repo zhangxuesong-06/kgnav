@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import heapq
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 
 from graph import CN, EDGE_KINDS, Edge, Graph
@@ -28,6 +28,33 @@ class Path:
     @property
     def edges(self) -> list[tuple[str, str, str]]:
         return [(src, dst, edge.kind) for src, dst, edge in zip(self.nodes, self.nodes[1:], self.hop_edges)]
+
+
+def adjacency(
+    g: Graph,
+    kinds: tuple[str, ...] = tuple(EDGE_KINDS),
+    review: bool = True,
+) -> dict[str, list[tuple[str, Edge]]]:
+    """按开关过滤后的无向邻接表。同一对节点只留最有把握的那条边。
+
+    路径搜索和导航视图共用这一份，避免“哪条边更强”的规则写两遍再各错一次。
+    """
+    adj: dict[str, list[tuple[str, Edge]]] = {n: [] for n in g.titles}
+    best: dict[tuple[str, str], Edge] = {}
+    for edge in g.edges:
+        if edge.kind not in kinds:
+            continue
+        if not review and edge.review:
+            continue
+        key = tuple(sorted((edge.src, edge.dst)))
+        # 同一对节点之间只留最强的那条边：否则"同来源"和"显式链接"会各出一条路，
+        # 看着是三条候选，其实是同一件事说了三遍。
+        if key not in best or EDGE_KINDS[edge.kind][1] > EDGE_KINDS[best[key].kind][1]:
+            best[key] = edge
+    for (src, dst), edge in best.items():
+        adj[src].append((dst, edge))
+        adj[dst].append((src, edge))  # 关系按无向走，方向照原样记录
+    return adj
 
 
 class Navigator:
@@ -80,22 +107,7 @@ class Navigator:
 
     # ---- 内部 ---------------------------------------------------------
     def _adjacency(self, g: Graph) -> dict[str, list[tuple[str, Edge]]]:
-        adj: dict[str, list[tuple[str, Edge]]] = {n: [] for n in g.titles}
-        best: dict[tuple[str, str], Edge] = {}
-        for edge in g.edges:
-            if edge.kind not in self.kinds:
-                continue
-            if not self.review and edge.review:
-                continue
-            key = tuple(sorted((edge.src, edge.dst)))
-            # 同一对节点之间只留最强的那条边：否则"同来源"和"显式链接"会各出一条路，
-            # 看着是三条候选，其实是同一件事说了三遍。
-            if key not in best or EDGE_KINDS[edge.kind][1] > EDGE_KINDS[best[key].kind][1]:
-                best[key] = edge
-        for (src, dst), edge in best.items():
-            adj[src].append((dst, edge))
-            adj[dst].append((src, edge))
-        return adj
+        return adjacency(g, self.kinds, self.review)
 
     def _best(self, g, adj, src, dst, penalty) -> Path | None:
         if src not in adj or dst not in adj:
@@ -293,6 +305,169 @@ def neighbors(
     return out
 
 
+@dataclass(frozen=True)
+class MapView:
+    """导航方位：我在哪、附近有什么地标、从哪能转出去。"""
+
+    node: str
+    component: int
+    degree: int
+    exits: tuple[tuple[str, int], ...]  # (边类, 数量)
+    landmarks: tuple[tuple[str, int], ...]  # (方法枢纽, 距离)
+    bridges: tuple[tuple[str, int], ...]  # (附近转乘站, 距离)
+    seed_split: int  # 移除种子后的连通块数；0=孤立，1=不是割点，>1=割点
+
+
+def _reachable(
+    adj: dict[str, list[tuple[str, Edge]]], start: str, without: str | None = None
+) -> set[str]:
+    seen = {start}
+    stack = [start]
+    while stack:
+        u = stack.pop()
+        for v, _edge in adj[u]:
+            if v == without or v in seen:
+                continue
+            seen.add(v)
+            stack.append(v)
+    return seen
+
+
+def _split_count(adj: dict[str, list[tuple[str, Edge]]], nodes: set[str], node: str) -> int:
+    """移除 node 后，它所在的块分成几块（只在 nodes 内数）。"""
+    rest = nodes - {node}
+    if not rest:
+        return 0
+    seen: set[str] = set()
+    parts = 0
+    for start in rest:
+        if start in seen:
+            continue
+        parts += 1
+        seen.add(start)
+        stack = [start]
+        while stack:
+            u = stack.pop()
+            for v, _edge in adj[u]:
+                if v == node or v not in nodes or v in seen:
+                    continue
+                seen.add(v)
+                stack.append(v)
+    return parts
+
+
+def map_view(
+    g: Graph,
+    node: str,
+    kinds: tuple[str, ...] = tuple(EDGE_KINDS),
+    review: bool = True,
+    landmark_depth: int = 4,
+    bridge_radius: int = 2,
+) -> MapView:
+    """算导航方位；所有开关与邻域/路径同一口径。"""
+    adj = adjacency(g, kinds, review)
+    if node not in adj:
+        return MapView(node, 0, 0, (), (), (), 0)
+    dist = {node: 0}
+    q = deque([node])
+    while q:
+        u = q.popleft()
+        for v, _edge in adj[u]:
+            if v not in dist:
+                dist[v] = dist[u] + 1
+                q.append(v)
+    component = len(dist)
+    exits = Counter(edge.kind for _v, edge in adj[node])
+    exit_sorted = tuple(sorted(exits.items(), key=lambda kv: (-kv[1], CN.get(kv[0], kv[0]))))
+    landmarks = tuple(
+        sorted(
+            (
+                (n, d)
+                for n, d in dist.items()
+                if d and d <= landmark_depth and g.title(n).startswith("方法：")
+            ),
+            key=lambda x: (x[1], g.title(x[0])),
+        )
+    )
+    candidates = [n for n, d in dist.items() if 0 < d <= bridge_radius and len(adj[n]) > 1]
+    bridges = []
+    for c in sorted(candidates, key=lambda n: (dist[n], g.title(n))):
+        if len(_reachable(adj, node, without=c)) < component - 1:
+            bridges.append((c, dist[c]))
+    return MapView(
+        node,
+        component,
+        len(adj[node]),
+        exit_sorted,
+        landmarks,
+        tuple(bridges),
+        _split_count(adj, set(dist), node),
+    )
+
+
+@dataclass(frozen=True)
+class FrontierEntry:
+    """一跳之外的一个节点：从哪来、走的是哪条边。"""
+
+    node: str
+    depth: int
+    via: str
+    edge: Edge
+    reverse: bool
+
+
+def frontier(
+    g: Graph,
+    node: str,
+    depth: int = 2,
+    kinds: tuple[str, ...] = tuple(EDGE_KINDS),
+    review: bool = True,
+    exclude: set[str] | None = None,
+) -> dict[int, list[FrontierEntry]]:
+    """按距离分层列出“更远”的节点，每个带一条确定的入口边。
+
+    exclude 用于排除五组/方法预览里已经显示过的节点；被排除的节点仍参与 BFS。
+    """
+    adj = adjacency(g, kinds, review)
+    if node not in adj:
+        return {}
+    dist = {node: 0}
+    q = deque([node])
+    while q:
+        u = q.popleft()
+        for v, _edge in adj[u]:
+            if v not in dist:
+                dist[v] = dist[u] + 1
+                q.append(v)
+    exclude = exclude or set()
+    layers: dict[int, list[FrontierEntry]] = {}
+    for n, d in dist.items():
+        if d == 0 or d > depth or n in exclude:
+            continue
+        best: tuple[tuple, str, Edge] | None = None
+        for via, edge in adj[n]:
+            if dist.get(via) != d - 1:
+                continue
+            key = (-EDGE_KINDS[edge.kind][1], edge.kind, g.title(via))
+            if best is None or key < best[0]:
+                best = (key, via, edge)
+        if best is None:
+            continue
+        _key_, via, edge = best
+        layers.setdefault(d, []).append(
+            FrontierEntry(
+                n,
+                d,
+                via,
+                edge,
+                reverse=edge.kind == "link" and edge.src == n,
+            )
+        )
+    for d in layers:
+        layers[d].sort(key=lambda e: (-EDGE_KINDS[e.edge.kind][1], g.title(e.node)))
+    return layers
+
+
 def concept_names(g: Graph) -> list[str]:
     return sorted(
         {
@@ -363,7 +538,7 @@ def cut_kinds(g: Graph, node: str, kinds: tuple[str, ...], review: bool = True) 
 
 def dead_end(g: Graph, src: str, dst: str, kinds: tuple[str, ...], review: bool = True) -> str:
     """说清为什么此路不通。孤岛、被开关切断、"缺边"是三回事，别混成一句'没找到'。"""
-    adj = Navigator(kinds=kinds, review=review)._adjacency(g)
+    adj = adjacency(g, kinds, review)
 
     def why_isolated(node: str) -> str | None:
         if adj.get(node):

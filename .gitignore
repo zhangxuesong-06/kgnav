@@ -19,6 +19,9 @@ eval.local.json
 /eval/
 # 真实图回忆评审（含私人判断），只留本地
 /回忆评审.md
+# 本地规划与开发记录（各 harness 自行维护，不入库）
+/PLAN-v3.md
+/NOTES.md
 
 # 本地 harness 工作报告
 /kgnav-handoff.md

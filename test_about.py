@@ -300,9 +300,162 @@ def check_line_ref() -> int:
     return bad
 
 
+def check_map() -> int:
+    """导航方位：分量、出口、地标距离、附近转乘站、种子自身割点。"""
+    import contextlib
+    import io
+
+    from cli import _show_map
+    from graph import EDGE_KINDS
+    from nav import map_view
+
+    bad = 0
+    titles = {"s": "S", "a": "A", "b": "B", "c": "C", "d": "D", "m": "方法：X"}
+    edges = [
+        Edge("s", "a", "link", 1, "…", False),
+        Edge("a", "b", "link", 2, "…", False),
+        Edge("a", "c", "link", 3, "…", False),
+        Edge("s", "d", "link", 4, "…", False),
+        Edge("b", "m", "method", None, "提到「x」（方法：X）", False),
+    ]
+    g = Graph(titles, edges, dict(titles), turns={})
+    mv = map_view(g, "s")
+    if (mv.component, mv.degree) != (6, 2):
+        bad += 1
+        print(f"  ✗ 分量/出口不对：{mv.component}/{mv.degree}")
+    if mv.landmarks != (("m", 3),):
+        bad += 1
+        print(f"  ✗ 地标不对：{mv.landmarks}")
+    if mv.bridges != (("a", 1), ("b", 2)):
+        bad += 1
+        print(f"  ✗ 转乘站不对：{mv.bridges}")
+    if mv.seed_split != 2:
+        bad += 1
+        print(f"  ✗ 种子割点不对：{mv.seed_split}")
+    no_method = tuple(k for k in EDGE_KINDS if k != "method")
+    mv2 = map_view(g, "s", kinds=no_method)
+    if mv2.component != 5 or mv2.landmarks:
+        bad += 1
+        print(f"  ✗ 关方法后不对：{mv2}")
+    g2 = Graph({"z": "Z"}, [], {}, turns={})
+    mv3 = map_view(g2, "z")
+    if (mv3.component, mv3.degree, mv3.seed_split, mv3.landmarks, mv3.bridges) != (1, 0, 0, (), ()):
+        bad += 1
+        print(f"  ✗ 孤立点不对：{mv3}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _show_map(g, "s", tuple(EDGE_KINDS), True)
+    text = buf.getvalue()
+    for want in ("所在分量：6", "3 跳", "方法：X", "转乘站", "站在转乘站上"):
+        if want not in text:
+            bad += 1
+            print(f"  ✗ 输出缺 {want!r}：\n{text}")
+    print(f"导航方位：{'通过' if not bad else '失败'}")
+    return bad
+
+
+def check_frontier() -> int:
+    """k 跳分层：距离、入口边、反向、exclude、并行边取最强。"""
+    from graph import EDGE_KINDS
+    from nav import frontier
+
+    bad = 0
+    titles = {"s": "S", "a": "A", "b": "B", "c": "C"}
+    edges = [
+        Edge("s", "a", "link", 1, "sa", False),
+        Edge("a", "b", "link", 2, "ab", False),
+        Edge("b", "c", "link", 3, "bc", False),
+    ]
+    g = Graph(titles, edges, dict(titles), turns={})
+    f2 = frontier(g, "s", depth=2)
+    if [e.node for e in f2.get(2, [])] != ["b"] or f2[2][0].via != "a":
+        bad += 1
+        print(f"  ✗ 二跳分层不对：{f2}")
+    if f2[2][0].edge.kind != "link" or f2[2][0].reverse:
+        bad += 1
+        print(f"  ✗ 二跳入口边不对：{f2[2][0]}")
+    f3 = frontier(g, "s", depth=3)
+    if [e.node for e in f3.get(3, [])] != ["c"] or f3[3][0].via != "b":
+        bad += 1
+        print(f"  ✗ 三跳分层不对：{f3}")
+    fx = frontier(g, "s", depth=2, exclude={"a"})
+    if set(fx) != {2} or [e.node for e in fx[2]] != ["b"]:
+        bad += 1
+        print(f"  ✗ exclude 没生效：{fx}")
+
+    # 反向：边是 a→s，从 s 走到 a 就是逆
+    g2 = Graph({"s": "S", "a": "A"}, [Edge("a", "s", "link", 1, "as", False)], {}, turns={})
+    f1 = frontier(g2, "s", depth=1)
+    if not f1[1][0].reverse:
+        bad += 1
+        print(f"  ✗ 反向入口没标出来：{f1[1][0]}")
+
+    # 并行边：同一对节点 link+source，默认取 link；关掉 link 取 source
+    g3 = Graph(
+        {"s": "S", "a": "A"},
+        [Edge("s", "a", "link", 1, "l", False), Edge("s", "a", "source", 2, "s", False)],
+        {},
+        turns={},
+    )
+    if frontier(g3, "s", depth=1)[1][0].edge.kind != "link":
+        bad += 1
+        print("  ✗ 并行边没取最强")
+    no_link = tuple(k for k in EDGE_KINDS if k != "link")
+    if frontier(g3, "s", depth=1, kinds=no_link)[1][0].edge.kind != "source":
+        bad += 1
+        print("  ✗ 关掉 link 后没改取 source")
+    print(f"k 跳分层：{'通过' if not bad else '失败'}")
+    return bad
+
+
+def check_depth_render() -> int:
+    """--depth 渲染：depth1 不变、depth2 保留预览且去重、depth3 关预览。"""
+    from cli import _render_about
+    from graph import EDGE_KINDS
+    from nav import neighbors
+
+    bad = 0
+    titles = {"s": "S", "hub": "方法：X", "m1": "M1", "m2": "M2", "m3": "M3", "a": "A"}
+    edges = [
+        Edge("s", "hub", "method", 1, "提到「x」（方法：X）", False),
+        Edge("m1", "hub", "method", 2, "提到「x」（方法：X）", False),
+        Edge("m2", "hub", "method", 3, "提到「x」（方法：X）", False),
+        Edge("m3", "hub", "method", 4, "提到「x」（方法：X）", False),
+        Edge("m1", "a", "link", 5, "m1 提到 a", False),
+    ]
+    g = Graph(titles, edges, dict(titles), turns={})
+    nb = neighbors(g, "s")
+    base = "\n".join(_render_about(g, nb, limit=8, seed="s"))
+    one = "\n".join(_render_about(g, nb, limit=8, seed="s", depth=1))
+    if base != one:
+        bad += 1
+        print("  ✗ depth 默认值和 1 不一致")
+    two = "\n".join(
+        _render_about(g, nb, limit=8, seed="s", kinds=tuple(EDGE_KINDS), review=True, depth=2)
+    )
+    if "↳" not in two or "更远 · 2 跳 · 1" not in two or "《M3》" not in two:
+        bad += 1
+        print(f"  ✗ depth 2 预览/去重不对：\n{two}")
+    if two.count("《M1》") != 1:
+        bad += 1
+        print(f"  ✗ 预览成员在二跳层重复了：\n{two}")
+    three = "\n".join(
+        _render_about(g, nb, limit=8, seed="s", kinds=tuple(EDGE_KINDS), review=True, depth=3)
+    )
+    if "↳" in three or "更远 · 2 跳 · 3" not in three or "更远 · 3 跳 · 1" not in three:
+        bad += 1
+        print(f"  ✗ depth 3 关预览/分层不对：\n{three}")
+    if "《M1》" not in three or "《A》" not in three:
+        bad += 1
+        print(f"  ✗ depth 3 成员/三跳缺失：\n{three}")
+    print(f"跳数渲染：{'通过' if not bad else '失败'}")
+    return bad
+
+
 def main() -> int:
     bad = check() + check_render() + check_concept_expand() + check_concept_members()
     bad += check_list_methods_switch() + check_concept_expand_evidence() + check_line_ref()
+    bad += check_map() + check_frontier() + check_depth_render()
     print("全部通过" if not bad else f"**{bad} 处失败**")
     return 1 if bad else 0
 
