@@ -346,7 +346,7 @@ def check_map() -> int:
     with contextlib.redirect_stdout(buf):
         _show_map(g, "s", tuple(EDGE_KINDS), True)
     text = buf.getvalue()
-    for want in ("所在分量：6", "3 跳", "方法：X", "转乘站", "站在转乘站上"):
+    for want in ("所在分量：6", "3 跳  [m]《方法：X》", "1 跳  [a]《A》", "站在转乘站上"):
         if want not in text:
             bad += 1
             print(f"  ✗ 输出缺 {want!r}：\n{text}")
@@ -404,6 +404,17 @@ def check_frontier() -> int:
     if frontier(g3, "s", depth=1, kinds=no_link)[1][0].edge.kind != "source":
         bad += 1
         print("  ✗ 关掉 link 后没改取 source")
+    # 上一跳重名时，输入边顺序不能改变入口。
+    titles = {"s": "S", "a": "重名", "b": "重名", "c": "C"}
+    edges = [
+        Edge("s", "b", "link"), Edge("s", "a", "link"),
+        Edge("b", "c", "link", 2, "b"), Edge("a", "c", "link", 3, "a"),
+    ]
+    forward = frontier(Graph(titles, edges), "s")
+    backward = frontier(Graph(titles, list(reversed(edges))), "s")
+    if forward[2] != backward[2] or forward[2][0].via != "a":
+        bad += 1
+        print("  ✗ 重名入口随输入边顺序改变")
     print(f"k 跳分层：{'通过' if not bad else '失败'}")
     return bad
 
@@ -448,6 +459,24 @@ def check_depth_render() -> int:
     if "《M1》" not in three or "《A》" not in three:
         bad += 1
         print(f"  ✗ depth 3 成员/三跳缺失：\n{three}")
+    # 两个方法枢纽共享成员，且 M1 已经是一跳邻居。
+    titles["other"] = "方法：Y"
+    edges.extend([
+        Edge("s", "m1", "link"), Edge("s", "other", "tag"),
+        Edge("m2", "other", "method"), Edge("m3", "other", "method"),
+    ])
+    g = Graph(titles, edges)
+    two = "\n".join(_render_about(g, neighbors(g, "s"), seed="s", depth=2))
+    if "[m1]" in two or two.count("  · 《M1》") != 1 or two.count("[m2]") != 1 or two.count("[m3]") != 1:
+        bad += 1
+        print(f"  ✗ 一跳与两个方法预览之间重复：\n{two}")
+    no_method = tuple(k for k in EDGE_KINDS if k != "method")
+    without = "\n".join(_render_about(
+        g, neighbors(g, "s", no_method), seed="s", kinds=no_method, depth=2
+    ))
+    if "↳" in without:
+        bad += 1
+        print(f"  ✗ 关方法边后标签邻居仍显示方法预览：\n{without}")
     print(f"跳数渲染：{'通过' if not bad else '失败'}")
     return bad
 

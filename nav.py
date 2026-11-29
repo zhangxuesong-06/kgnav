@@ -448,7 +448,7 @@ def frontier(
         for via, edge in adj[n]:
             if dist.get(via) != d - 1:
                 continue
-            key = (-EDGE_KINDS[edge.kind][1], edge.kind, g.title(via))
+            key = (-EDGE_KINDS[edge.kind][1], edge.kind, g.title(via), via)
             if best is None or key < best[0]:
                 best = (key, via, edge)
         if best is None:
@@ -464,7 +464,7 @@ def frontier(
             )
         )
     for d in layers:
-        layers[d].sort(key=lambda e: (-EDGE_KINDS[e.edge.kind][1], g.title(e.node)))
+        layers[d].sort(key=lambda e: (-EDGE_KINDS[e.edge.kind][1], g.title(e.node), e.node))
     return layers
 
 
@@ -505,14 +505,16 @@ class MethodMember:
     review: bool = False
 
 
-def method_members(g: Graph, hub: str, exclude: str | None = None) -> list[MethodMember]:
+def method_members(
+    g: Graph, hub: str, exclude: str | None = None, *, review: bool = True
+) -> list[MethodMember]:
     """谁提到这个方法，靠哪条记录号和哪句原话。
 
     CLI 的二跳预览和评测快照共用这一份，免得两边各算一遍再各错一次。
     """
     out: dict[str, MethodMember] = {}
     for e in g.edges:
-        if e.kind != "method" or hub not in (e.src, e.dst):
+        if e.kind != "method" or hub not in (e.src, e.dst) or (not review and e.review):
             continue
         node = e.src if e.dst == hub else e.dst
         if node == exclude or node in out:

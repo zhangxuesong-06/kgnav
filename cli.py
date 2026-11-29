@@ -234,6 +234,7 @@ def _render_about(
     lines: list[str] = []
     shown_nodes = {x.node for items in nb.values() for x in items}
     previewed: set[str] = set()
+    preview_methods = depth == 1 or (depth == 2 and "method" in kinds)
     for group in GROUPS:
         items = nb.get(group, [])
         if not items:
@@ -252,8 +253,12 @@ def _render_about(
             tail = f"  {ev}" if ev else ""
             lines.append(f"  · 《{g.title(x.node)}》  [{tag}]{mark}{tail}")
             # 方法枢纽再走一跳：把"还谁提到过它"直接写出来，并且每条都能凭 ID 和记录号回查
-            if depth < 3 and group == "概念" and seed and g.title(x.node).startswith("方法："):
-                members = method_members(g, x.node, exclude=seed)
+            if preview_methods and group == "概念" and seed and g.title(x.node).startswith("方法："):
+                members = method_members(g, x.node, exclude=seed, review=depth == 1 or review)
+                if depth == 2:
+                    members = [
+                        m for m in members if m.node not in shown_nodes and m.node not in previewed
+                    ]
                 if members:
                     lines.append(
                         f"      ↳ 另外 {len(members)} 条也提到它：{_member_preview(g, members)}"
@@ -329,13 +334,13 @@ def _show_map(g: Graph, name: str, kinds: tuple[str, ...], review: bool) -> int:
     if mv.landmarks:
         print("地标（方法枢纽，4 跳内）：")
         for lid, d in mv.landmarks[:5]:
-            print(f"  {d} 跳  《{g.title(lid)}》")
+            print(f"  {d} 跳  [{lid}]《{g.title(lid)}》")
     else:
         print("4 跳内没有方法枢纽。")
     if mv.bridges:
         print("转乘站（2 跳内，去掉它会分开这附近）：")
         for bid, d in mv.bridges[:5]:
-            print(f"  {d} 跳  《{g.title(bid)}》")
+            print(f"  {d} 跳  [{bid}]《{g.title(bid)}》")
     else:
         print("2 跳内没有转乘站。")
     if mv.seed_split > 1:
