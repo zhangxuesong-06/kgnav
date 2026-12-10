@@ -6,7 +6,7 @@
 
 - 开工先读 `kgnav-handoff.md` 的“最新工作报告”、`README.md` 和 `NOTES.md`，
   再核对实际目录、分支与 Git 状态。旧报告里的“当前”“Day 1”和测试数字是历史记录。
-- 两个有效项目目录为 `D:\DSH WorkSpace\tool\kgnav` 与
+- 两个有效项目目录为 `E:\kgnav` 与
   `C:\Users\HUAWEI\Desktop\work\记忆`。旧临时工作树已作废，不再写入代码或报告；
   原始目录无权限时停下并记录阻塞，不用旧工作树代替。
 - 完成代码、配置、测试或接口改动后，必须更新 `kgnav-handoff.md`：
